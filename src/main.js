@@ -154,27 +154,32 @@ async function main() {
     if (!isWall(entity.x, ny - r) && !isWall(entity.x, ny + r)) entity.y = ny;
   }
 
-  let lastTime = performance.now();
-  function loop(now) {
-    const dt = Math.min(0.05, (now - lastTime) / 1000);
-    lastTime = now;
-
-    // Update
+  // Input → normalized movement vector
+  function getMovementVectorFromKeys() {
     let dx = 0, dy = 0;
     if (keys.has('ArrowLeft') || keys.has('a')) dx -= 1;
     if (keys.has('ArrowRight') || keys.has('d')) dx += 1;
     if (keys.has('ArrowUp') || keys.has('w')) dy -= 1;
     if (keys.has('ArrowDown') || keys.has('s')) dy += 1;
-    if (dx !== 0 && dy !== 0) { const inv = 1 / Math.sqrt(2); dx *= inv; dy *= inv; }
-    moveWithCollision(player, dx * player.speed, dy * player.speed, dt);
+    if (dx !== 0 && dy !== 0) {
+      const inv = 1 / Math.sqrt(2);
+      dx *= inv; dy *= inv;
+    }
+    return { dx, dy };
+  }
 
+  // Update functions
+  function updatePlayer(dt) {
+    const { dx, dy } = getMovementVectorFromKeys();
+    moveWithCollision(player, dx * player.speed, dy * player.speed, dt);
     player.frameTime += dt;
     if (player.frameTime > 0.15) {
-      player.frame = (player.frame + 1) % 4; // knight has 4 frames in first row
+      player.frame = (player.frame + 1) % 4; // 4 frames for knight
       player.frameTime = 0;
     }
+  }
 
-    // Monsters simple motion
+  function updateMonsters(dt) {
     for (const m of monsters) {
       if (m.type === 'bat') {
         m.phase += dt * 2;
@@ -183,14 +188,12 @@ async function main() {
         m.wobble += dt * 2;
       }
     }
+  }
 
-    // Render
-    ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-
-    // Draw map: use a couple of tiles indices: assume 0 floor at tile index 1, wall index 28 etc
-    // We will pick representative floor and wall from the tileset visually: floor near top-left, wall bricks below.
-    const floorIndex = 1; // visually decent floor
-    const wallIndex = 28; // wall block
+  // Render helpers
+  function drawMap() {
+    const floorIndex = 1;
+    const wallIndex = 28;
     for (let y = 0; y < mapHeight; y++) {
       for (let x = 0; x < mapWidth; x++) {
         const dxp = x * TILE_SIZE;
@@ -198,10 +201,11 @@ async function main() {
         drawTile(tilesImg, map[y][x] === 1 ? wallIndex : floorIndex, dxp, dyp);
       }
     }
+  }
 
-    // Draw player using 27x22 frames packed in a grid; animate across first row
+  function drawPlayer() {
     const kCols = knightFrames.cols;
-    const kIndex = player.frame; // use frames 0..3 from first row
+    const kIndex = player.frame; // frames 0..3 in first row
     const drawW = 28;
     const drawH = Math.round(drawW * (knightFrames.h / knightFrames.w));
     drawSpriteFrame(
@@ -214,27 +218,40 @@ async function main() {
       drawW,
       drawH
     );
+  }
 
-    // Draw monsters
+  function drawMonsters(now) {
     for (const m of monsters) {
       if (m.type === 'bat') {
-        // bat.png 64x32: 16x16 frames in a 4x2 grid; use only first-row 4 frames (0..3)
         const batFrameW = 16;
         const batFrameH = 16;
-        const frame = Math.floor((now / 100) % 4); // 4-frame loop
-        const index = frame; // row 0
-        drawSpriteFrame(batImg, batFrameW, batFrameH, index, m.x - 16, m.y - 16, 32, 32);
+        const frame = Math.floor((now / 100) % 4);
+        drawSpriteFrame(batImg, batFrameW, batFrameH, frame, m.x - 16, m.y - 16, 32, 32);
       } else {
-        // slime.png 96x96: 24x24 frames in a 4x4 grid; use first row (4 frames)
         const slimeFrameW = 24;
         const slimeFrameH = 24;
-        const slimeCols = Math.floor(slimeImg.width / slimeFrameW); // 4
-        const frame = Math.floor((now / 200) % slimeCols); // 0..3
-        const index = frame; // row 0
+        const slimeCols = Math.floor(slimeImg.width / slimeFrameW);
+        const frame = Math.floor((now / 200) % slimeCols);
+        const index = frame;
         drawSpriteFrame(slimeImg, slimeFrameW, slimeFrameH, index, m.x - 16, m.y - 16, 32, 32);
       }
     }
+  }
 
+  function render(now) {
+    ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    drawMap();
+    drawPlayer();
+    drawMonsters(now);
+  }
+
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    updatePlayer(dt);
+    updateMonsters(dt);
+    render(now);
     requestAnimationFrame(loop);
   }
 
