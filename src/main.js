@@ -3,6 +3,9 @@
 const TILE_SIZE = 32; // tileset-dungeon is 32px tiles
 const CANVAS_WIDTH = 512; // 16 tiles wide
 const CANVAS_HEIGHT = 384; // 12 tiles high
+// Map tile ids
+const TILE_FLOOR = 0;
+const TILE_WALL = 1;
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -32,7 +35,7 @@ function createRandom(seed) {
 // Simple dungeon map with rooms and corridors
 function generateMap(width, height, seed = 12345) {
   const rand = createRandom(seed);
-  const map = new Array(height).fill(0).map(() => new Array(width).fill(1)); // 1=wall,0=floor
+  const map = new Array(height).fill(0).map(() => new Array(width).fill(TILE_WALL)); // TILE_WALL vs TILE_FLOOR
 
   const rooms = [];
   const numRooms = 10;
@@ -44,7 +47,7 @@ function generateMap(width, height, seed = 12345) {
     rooms.push({ x: rx, y: ry, w: rw, h: rh });
     for (let y = ry; y < ry + rh; y++) {
       for (let x = rx; x < rx + rw; x++) {
-        map[y][x] = 0;
+        map[y][x] = TILE_FLOOR;
       }
     }
   }
@@ -69,7 +72,7 @@ function generateMap(width, height, seed = 12345) {
   let start = { x: 2, y: 2 };
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (map[y][x] === 0) { start = { x, y }; y = height; break; }
+      if (map[y][x] === TILE_FLOOR) { start = { x, y }; y = height; break; }
     }
   }
   return { map, start };
@@ -146,7 +149,7 @@ async function main() {
   const floorTiles = [];
   for (let ty = 0; ty < mapHeight; ty++) {
     for (let tx = 0; tx < mapWidth; tx++) {
-      if (map[ty][tx] === 0) floorTiles.push({ tx, ty });
+      if (map[ty][tx] === TILE_FLOOR) floorTiles.push({ tx, ty });
     }
   }
 
@@ -170,7 +173,7 @@ async function main() {
   }
 
   function chooseWallIndex(x, y) {
-    const belowIsFloor = y + 1 < mapHeight && map[y + 1][x] === 0;
+    const belowIsFloor = y + 1 < mapHeight && map[y + 1][x] === TILE_FLOOR;
     const h = hash2(x, y);
     if (belowIsFloor) return WALL_TOP_VARIANTS[h % WALL_TOP_VARIANTS.length];
     return WALL_BODY_VARIANTS[h % WALL_BODY_VARIANTS.length];
@@ -190,7 +193,7 @@ async function main() {
   // place a few bats and slimes on floor tiles
   for (let y = 0; y < mapHeight; y++) {
     for (let x = 0; x < mapWidth; x++) {
-      if (map[y][x] !== 0) continue;
+      if (map[y][x] !== TILE_FLOOR) continue;
       if (Math.random() < 0.02) {
         monsters.push({
           type: 'bat',
@@ -224,7 +227,7 @@ async function main() {
     const tx = Math.floor(px / TILE_SIZE);
     const ty = Math.floor(py / TILE_SIZE);
     if (tx < 0 || ty < 0 || tx >= mapWidth || ty >= mapHeight) return true;
-    return map[ty][tx] === 1;
+    return map[ty][tx] === TILE_WALL;
   }
 
   function moveWithCollision(entity, dx, dy, dt) {
@@ -248,10 +251,10 @@ async function main() {
   }
   function getNeighbors(tx, ty) {
     const n = [];
-    if (tx > 0 && map[ty][tx - 1] === 0) n.push({ tx: tx - 1, ty });
-    if (tx < mapWidth - 1 && map[ty][tx + 1] === 0) n.push({ tx: tx + 1, ty });
-    if (ty > 0 && map[ty - 1][tx] === 0) n.push({ tx, ty: ty - 1 });
-    if (ty < mapHeight - 1 && map[ty + 1][tx] === 0) n.push({ tx, ty: ty + 1 });
+    if (tx > 0 && map[ty][tx - 1] === TILE_FLOOR) n.push({ tx: tx - 1, ty });
+    if (tx < mapWidth - 1 && map[ty][tx + 1] === TILE_FLOOR) n.push({ tx: tx + 1, ty });
+    if (ty > 0 && map[ty - 1][tx] === TILE_FLOOR) n.push({ tx, ty: ty - 1 });
+    if (ty < mapHeight - 1 && map[ty + 1][tx] === TILE_FLOOR) n.push({ tx, ty: ty + 1 });
     return n;
   }
   function findPath(startTile, goalTile) {
@@ -376,10 +379,10 @@ async function main() {
         const f = chooseFloorIndex(x, y);
         // Draw base floor everywhere to fill gaps
         drawTile(tilesImg, f.base, dxp, dyp);
-        if (map[y][x] === 0 && f.decal != null) {
+        if (map[y][x] === TILE_FLOOR && f.decal != null) {
           drawTile(tilesImg, f.decal, dxp, dyp);
         }
-        if (map[y][x] === 1) {
+        if (map[y][x] === TILE_WALL) {
           const w = chooseWallIndex(x, y);
           drawTile(tilesImg, w, dxp, dyp);
         }
