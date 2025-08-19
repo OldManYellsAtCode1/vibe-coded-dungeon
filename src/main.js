@@ -355,7 +355,16 @@ async function main() {
         const slimeCols = Math.floor(slimeImg.width / slimeFrameW);
         const frame = Math.floor((now / 200) % slimeCols);
         const index = frame;
-        drawSpriteFrame(slimeImg, slimeFrameW, slimeFrameH, index, m.x - 16, m.y - 16, 32, 32);
+        // Apply wobble-based squash and stretch around slime center
+        const s = Math.sin(m.wobble || 0);
+        const scaleY = 1 + 0.12 * s;
+        const scaleX = 1 - 0.12 * s;
+        const bob = Math.sin((m.wobble || 0) * 2) * 1.5;
+        ctx.save();
+        ctx.translate(Math.round(m.x), Math.round(m.y + bob));
+        ctx.scale(scaleX, scaleY);
+        drawSpriteFrame(slimeImg, slimeFrameW, slimeFrameH, index, -16, -16, 32, 32);
+        ctx.restore();
       }
     }
   }
