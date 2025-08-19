@@ -94,6 +94,33 @@ function drawSpriteFrame(img, frameWidth, frameHeight, frameIndex, dx, dy, dw = 
   const sy = Math.floor(frameIndex / cols) * frameHeight;
   ctx.drawImage(img, sx, sy, frameWidth, frameHeight, Math.round(dx), Math.round(dy), Math.round(dw), Math.round(dh));
 }
+// Draw frame anchored at a given point with optional horizontal flip
+function drawSpriteAnchored(options) {
+  const {
+    img,
+    frameWidth,
+    frameHeight,
+    frameIndex,
+    worldX,
+    worldY,
+    destWidth,
+    destHeight,
+    anchorX = frameWidth / 2,
+    anchorY = frameHeight / 2,
+    flipX = false,
+    nudgeX = 0,
+  } = options;
+  const cols = Math.floor(img.width / frameWidth);
+  const sx = (frameIndex % cols) * frameWidth;
+  const sy = Math.floor(frameIndex / cols) * frameHeight;
+  const scaleX = destWidth / frameWidth;
+  const scaleY = destHeight / frameHeight;
+  ctx.save();
+  ctx.translate(Math.round(worldX + nudgeX), Math.round(worldY));
+  ctx.scale(flipX ? -scaleX : scaleX, scaleY);
+  ctx.drawImage(img, sx, sy, frameWidth, frameHeight, -anchorX, -anchorY, frameWidth, frameHeight);
+  ctx.restore();
+}
 
 async function main() {
   const [tilesImg, knightImg, batImg, slimeImg] = await Promise.all([
@@ -130,6 +157,7 @@ async function main() {
     speed: 120, // px/sec
     frame: 0,
     frameTime: 0,
+    facing: 1, // 1 = right, -1 = left
   };
 
   const monsters = [];
@@ -254,6 +282,7 @@ async function main() {
   function updatePlayer(dt) {
     const { dx, dy } = getMovementVectorFromKeys();
     moveWithCollision(player, dx * player.speed, dy * player.speed, dt);
+    if (dx !== 0) player.facing = dx < 0 ? -1 : 1;
     player.frameTime += dt;
     if (player.frameTime > 0.15) {
       player.frame = (player.frame + 1) % 4; // 4 frames for knight
@@ -330,16 +359,21 @@ async function main() {
     const kIndex = player.frame; // frames 0..3 in first row
     const drawW = 36;
     const drawH = Math.round(drawW * (knightFrames.h / knightFrames.w));
-    drawSpriteFrame(
-      knightImg,
-      knightFrames.w,
-      knightFrames.h,
-      kIndex,
-      player.x - drawW / 2,
-      player.y - drawH / 2,
-      drawW,
-      drawH
-    );
+    const FLIP_NUDGE_PX = -8; // small corrective nudge to counter visual asymmetry when flipped
+    drawSpriteAnchored({
+      img: knightImg,
+      frameWidth: knightFrames.w,
+      frameHeight: knightFrames.h,
+      frameIndex: kIndex,
+      worldX: player.x,
+      worldY: player.y,
+      destWidth: drawW,
+      destHeight: drawH,
+      anchorX: knightFrames.w / 2,
+      anchorY: knightFrames.h / 2,
+      flipX: player.facing === -1,
+      nudgeX: player.facing === -1 ? FLIP_NUDGE_PX : 0,
+    });
   }
 
   function drawMonsters(now) {
