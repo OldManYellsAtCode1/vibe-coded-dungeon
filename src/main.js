@@ -150,6 +150,32 @@ async function main() {
     }
   }
 
+  // Tile variant helpers (indices chosen for this tileset; adjust if needed)
+  const FLOOR_VARIANTS = [0, 1, 2, 3, 4, 5, 6, 7];
+  const FLOOR_DECALS = [32, 33, 34, 35];
+  const WALL_TOP_VARIANTS = [16, 17, 18, 19];
+  const WALL_BODY_VARIANTS = [28, 29, 30, 31];
+
+  function hash2(x, y) {
+    let h = (x * 374761393) ^ (y * 668265263);
+    h = (h ^ (h >>> 13)) >>> 0;
+    return h;
+  }
+
+  function chooseFloorIndex(x, y) {
+    const h = hash2(x, y);
+    const base = FLOOR_VARIANTS[h % FLOOR_VARIANTS.length];
+    const decal = (h >>> 8) % 5 === 0 ? FLOOR_DECALS[(h >>> 16) % FLOOR_DECALS.length] : null;
+    return { base, decal };
+  }
+
+  function chooseWallIndex(x, y) {
+    const belowIsFloor = y + 1 < mapHeight && map[y + 1][x] === 0;
+    const h = hash2(x, y);
+    if (belowIsFloor) return WALL_TOP_VARIANTS[h % WALL_TOP_VARIANTS.length];
+    return WALL_BODY_VARIANTS[h % WALL_BODY_VARIANTS.length];
+  }
+
   const player = {
     x: start.x * TILE_SIZE + TILE_SIZE / 2,
     y: start.y * TILE_SIZE + TILE_SIZE / 2,
@@ -343,13 +369,20 @@ async function main() {
 
   // Render helpers
   function drawMap() {
-    const floorIndex = 1;
-    const wallIndex = 28;
     for (let y = 0; y < mapHeight; y++) {
       for (let x = 0; x < mapWidth; x++) {
         const dxp = x * TILE_SIZE;
         const dyp = y * TILE_SIZE;
-        drawTile(tilesImg, map[y][x] === 1 ? wallIndex : floorIndex, dxp, dyp);
+        const f = chooseFloorIndex(x, y);
+        // Draw base floor everywhere to fill gaps
+        drawTile(tilesImg, f.base, dxp, dyp);
+        if (map[y][x] === 0 && f.decal != null) {
+          drawTile(tilesImg, f.decal, dxp, dyp);
+        }
+        if (map[y][x] === 1) {
+          const w = chooseWallIndex(x, y);
+          drawTile(tilesImg, w, dxp, dyp);
+        }
       }
     }
   }
