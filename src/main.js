@@ -328,7 +328,7 @@ async function main() {
   function drawPlayer() {
     const kCols = knightFrames.cols;
     const kIndex = player.frame; // frames 0..3 in first row
-    const drawW = 28;
+    const drawW = 36;
     const drawH = Math.round(drawW * (knightFrames.h / knightFrames.w));
     drawSpriteFrame(
       knightImg,
