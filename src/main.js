@@ -115,6 +115,13 @@ async function main() {
   const mapHeight = Math.floor(CANVAS_HEIGHT / TILE_SIZE);
 
   const { map, start } = generateMap(mapWidth, mapHeight, Math.floor(Math.random() * 1e9));
+  // Precompute list of floor tiles for quick random targets
+  const floorTiles = [];
+  for (let ty = 0; ty < mapHeight; ty++) {
+    for (let tx = 0; tx < mapWidth; tx++) {
+      if (map[ty][tx] === 0) floorTiles.push({ tx, ty });
+    }
+  }
 
   const player = {
     x: start.x * TILE_SIZE + TILE_SIZE / 2,
@@ -130,8 +137,32 @@ async function main() {
   for (let y = 0; y < mapHeight; y++) {
     for (let x = 0; x < mapWidth; x++) {
       if (map[y][x] !== 0) continue;
-      if (Math.random() < 0.02) monsters.push({ type: 'bat', x: x * TILE_SIZE + 16, y: y * TILE_SIZE + 16, phase: Math.random() * Math.PI * 2 });
-      else if (Math.random() < 0.015) monsters.push({ type: 'slime', x: x * TILE_SIZE + 16, y: y * TILE_SIZE + 16, wobble: Math.random() * Math.PI * 2 });
+      if (Math.random() < 0.02) {
+        monsters.push({
+          type: 'bat',
+          x: x * TILE_SIZE + 16,
+          y: y * TILE_SIZE + 16,
+          radius: 8,
+          speed: 70,
+          bobPhase: Math.random() * Math.PI * 2,
+          drawYOffset: 0,
+          path: [],
+          targetTile: null,
+          retargetAt: 0,
+        });
+      } else if (Math.random() < 0.015) {
+        monsters.push({
+          type: 'slime',
+          x: x * TILE_SIZE + 16,
+          y: y * TILE_SIZE + 16,
+          radius: 10,
+          speed: 50,
+          wobble: Math.random() * Math.PI * 2,
+          path: [],
+          targetTile: null,
+          retargetAt: 0,
+        });
+      }
     }
   }
 
@@ -152,6 +183,57 @@ async function main() {
     if (!isWall(nx - r, entity.y) && !isWall(nx + r, entity.y)) entity.x = nx;
     // Vertical sweep
     if (!isWall(entity.x, ny - r) && !isWall(entity.x, ny + r)) entity.y = ny;
+  }
+
+  // Grid helpers for pathfinding
+  function toTile(px, py) {
+    return { tx: Math.floor(px / TILE_SIZE), ty: Math.floor(py / TILE_SIZE) };
+  }
+  function tileCenter(tx, ty) {
+    return { x: tx * TILE_SIZE + TILE_SIZE / 2, y: ty * TILE_SIZE + TILE_SIZE / 2 };
+  }
+  function getNeighbors(tx, ty) {
+    const n = [];
+    if (tx > 0 && map[ty][tx - 1] === 0) n.push({ tx: tx - 1, ty });
+    if (tx < mapWidth - 1 && map[ty][tx + 1] === 0) n.push({ tx: tx + 1, ty });
+    if (ty > 0 && map[ty - 1][tx] === 0) n.push({ tx, ty: ty - 1 });
+    if (ty < mapHeight - 1 && map[ty + 1][tx] === 0) n.push({ tx, ty: ty + 1 });
+    return n;
+  }
+  function findPath(startTile, goalTile) {
+    // BFS on the small grid; returns array of tiles from start->goal (inclusive)
+    const key = (t) => `${t.tx},${t.ty}`;
+    const queue = [startTile];
+    const cameFrom = new Map();
+    const visited = new Set([key(startTile)]);
+    while (queue.length) {
+      const cur = queue.shift();
+      if (cur.tx === goalTile.tx && cur.ty === goalTile.ty) {
+        // reconstruct
+        const path = [cur];
+        let k = key(cur);
+        while (cameFrom.has(k)) {
+          const prev = cameFrom.get(k);
+          path.push(prev);
+          k = key(prev);
+        }
+        path.reverse();
+        return path;
+      }
+      for (const nb of getNeighbors(cur.tx, cur.ty)) {
+        const nk = key(nb);
+        if (visited.has(nk)) continue;
+        visited.add(nk);
+        cameFrom.set(nk, cur);
+        queue.push(nb);
+      }
+    }
+    return [];
+  }
+  function pickRandomFloorTile() {
+    if (floorTiles.length === 0) return null;
+    const i = Math.floor(Math.random() * floorTiles.length);
+    return floorTiles[i];
   }
 
   // Input → normalized movement vector
@@ -180,12 +262,52 @@ async function main() {
   }
 
   function updateMonsters(dt) {
+    const nowMs = performance.now();
     for (const m of monsters) {
+      // visual motions
       if (m.type === 'bat') {
-        m.phase += dt * 2;
-        m.y += Math.sin(m.phase) * 10 * dt;
+        m.bobPhase += dt * 4;
+        m.drawYOffset = Math.sin(m.bobPhase) * 3;
       } else if (m.type === 'slime') {
         m.wobble += dt * 2;
+      }
+
+      // path assignment/retargeting
+      const needTarget = !m.targetTile || !m.path || m.path.length === 0 || nowMs >= m.retargetAt;
+      if (needTarget) {
+        const startTile = toTile(m.x, m.y);
+        let goalTile = pickRandomFloorTile();
+        // Avoid same tile
+        let safety = 0;
+        while (goalTile && goalTile.tx === startTile.tx && goalTile.ty === startTile.ty && safety < 5) {
+          goalTile = pickRandomFloorTile();
+          safety++;
+        }
+        if (goalTile) {
+          const path = findPath(startTile, goalTile);
+          m.path = path;
+          m.targetTile = goalTile;
+          m.retargetAt = nowMs + 4000 + Math.random() * 4000; // 4-8s
+        }
+      }
+
+      // follow path if present
+      if (m.path && m.path.length > 0) {
+        // Ensure first waypoint is current or next tile
+        let waypoint = m.path[0];
+        const { x: wx, y: wy } = tileCenter(waypoint.tx, waypoint.ty);
+        const dx = wx - m.x;
+        const dy = wy - m.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 3) {
+          // reached this tile
+          m.path.shift();
+        } else {
+          const inv = 1 / Math.max(1e-6, dist);
+          const vx = dx * inv * m.speed;
+          const vy = dy * inv * m.speed;
+          moveWithCollision(m, vx, vy, dt);
+        }
       }
     }
   }
@@ -226,7 +348,7 @@ async function main() {
         const batFrameW = 16;
         const batFrameH = 16;
         const frame = Math.floor((now / 100) % 4);
-        drawSpriteFrame(batImg, batFrameW, batFrameH, frame, m.x - 16, m.y - 16, 32, 32);
+        drawSpriteFrame(batImg, batFrameW, batFrameH, frame, m.x - 16, m.y - 16 + (m.drawYOffset || 0), 32, 32);
       } else {
         const slimeFrameW = 24;
         const slimeFrameH = 24;
