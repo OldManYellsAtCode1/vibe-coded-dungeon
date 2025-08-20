@@ -173,14 +173,17 @@ async function main() {
 
   // Track consumed collectibles (e.g. mushrooms) per tile
   const consumedCollectibleAt = new Set(); // keys like `${tx},${ty}`
+  let score = 0;
 
   // Tile variant helpers (indices chosen for this tileset; adjust if needed)
   const FLOOR_VARIANTS = [81];
   const FLOOR_DECALS = [6, 7, 22, 23, 37, 38, 39];
   const WALL_TOP_VARIANTS = [1, 3, 72, 88];
   const WALL_BODY_VARIANTS = [33, 29, 73, 74];
-  // Treat these decals as mushrooms (healing collectibles)
-  const MUSHROOM_DECAL_INDICES = [37, 38, 39];
+  // Treat only this decal as a mushroom (healing collectible)
+  const MUSHROOM_DECAL_INDICES = [23];
+  // Treat this decal as a crystal (score collectible)
+  const CRYSTAL_DECAL_INDICES = [37];
 
   function hash2(x, y) {
     let h = (x * 374761393) ^ (y * 668265263);
@@ -406,6 +409,14 @@ async function main() {
           consumedCollectibleAt.add(key);
         }
       }
+      // Gain score when stepping on a crystal decal (once per tile)
+      if (f.decal != null && CRYSTAL_DECAL_INDICES.includes(f.decal)) {
+        const key = `${tx},${ty}`;
+        if (!consumedCollectibleAt.has(key)) {
+          score += 10;
+          consumedCollectibleAt.add(key);
+        }
+      }
     }
   }
 
@@ -498,9 +509,12 @@ async function main() {
         // Draw base floor everywhere to fill gaps
         drawTile(tilesImg, f.base, dxp, dyp);
         if (map[y][x] === TILE_FLOOR && f.decal != null) {
+          const key = `${x},${y}`;
           const isMushroom = MUSHROOM_DECAL_INDICES.includes(f.decal);
-          const eaten = consumedCollectibleAt.has(`${x},${y}`);
-          if (!isMushroom || (isMushroom && !eaten)) {
+          const isCrystal = CRYSTAL_DECAL_INDICES.includes(f.decal);
+          const isConsumable = isMushroom || isCrystal;
+          const eaten = consumedCollectibleAt.has(key);
+          if (!isConsumable || (isConsumable && !eaten)) {
             drawTile(tilesImg, f.decal, dxp, dyp);
           }
         }
@@ -608,6 +622,12 @@ async function main() {
     ctx.fillStyle = '#10b981';
     const hpW = Math.round((player.hp / player.maxHp) * barW);
     ctx.fillRect(pad, pad, hpW, barH);
+
+    // Score text (top-right)
+    ctx.fillStyle = '#e5e7eb';
+    ctx.font = 'bold 14px ui-sans-serif, system-ui, -apple-system, Segoe UI';
+    ctx.textAlign = 'right';
+    ctx.fillText(`Score ${score}`, CANVAS_WIDTH - pad, pad + 12);
 
     if (isGameOver) {
       ctx.fillStyle = 'rgba(0,0,0,0.5)';
