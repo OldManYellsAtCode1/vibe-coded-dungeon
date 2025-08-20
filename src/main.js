@@ -7,6 +7,24 @@ const CANVAS_HEIGHT = 384; // 12 tiles high
 const TILE_FLOOR = 0;
 const TILE_WALL = 1;
 
+// Combat tuning
+const PLAYER_MAX_HP = 5;
+const PLAYER_ATTACK_DAMAGE = 2;
+const PLAYER_ATTACK_RANGE = 36; // pixels radius from player center (50% bigger)
+const PLAYER_ATTACK_COOLDOWN_SEC = 0.35;
+const PLAYER_ATTACK_ANIM_SEC = 0.25; // duration of attack animation
+const PLAYER_ATTACK_FRAMES = 3; // number of frames in attack row
+
+const BAT_MAX_HP = 2;
+const BAT_DAMAGE = 1;
+const BAT_MELEE_RANGE = 16;
+const BAT_ATTACK_COOLDOWN_SEC = 0.7;
+
+const SLIME_MAX_HP = 4;
+const SLIME_DAMAGE = 1;
+const SLIME_MELEE_RANGE = 18;
+const SLIME_ATTACK_COOLDOWN_SEC = 0.9;
+
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
@@ -153,11 +171,16 @@ async function main() {
     }
   }
 
+  // Track consumed collectibles (e.g. mushrooms) per tile
+  const consumedCollectibleAt = new Set(); // keys like `${tx},${ty}`
+
   // Tile variant helpers (indices chosen for this tileset; adjust if needed)
-  const FLOOR_VARIANTS = [0, 1, 2, 3, 4, 5, 6, 7];
-  const FLOOR_DECALS = [32, 33, 34, 35];
-  const WALL_TOP_VARIANTS = [16, 17, 18, 19];
-  const WALL_BODY_VARIANTS = [28, 29, 30, 31];
+  const FLOOR_VARIANTS = [81];
+  const FLOOR_DECALS = [6, 7, 22, 23, 37, 38, 39];
+  const WALL_TOP_VARIANTS = [1, 3, 72, 88];
+  const WALL_BODY_VARIANTS = [33, 29, 73, 74];
+  // Treat these decals as mushrooms (healing collectibles)
+  const MUSHROOM_DECAL_INDICES = [37, 38, 39];
 
   function hash2(x, y) {
     let h = (x * 374761393) ^ (y * 668265263);
@@ -187,6 +210,11 @@ async function main() {
     frame: 0,
     frameTime: 0,
     facing: 1, // 1 = right, -1 = left
+    hp: PLAYER_MAX_HP,
+    maxHp: PLAYER_MAX_HP,
+    attackTimer: 0,
+    attackAnim: 0,
+    healFlash: 0,
   };
 
   const monsters = [];
@@ -206,6 +234,11 @@ async function main() {
           path: [],
           targetTile: null,
           retargetAt: 0,
+          hp: BAT_MAX_HP,
+          maxHp: BAT_MAX_HP,
+          attackTimer: 0,
+          meleeRange: BAT_MELEE_RANGE,
+          damage: BAT_DAMAGE,
         });
       } else if (Math.random() < 0.015) {
         monsters.push({
@@ -218,6 +251,11 @@ async function main() {
           path: [],
           targetTile: null,
           retargetAt: 0,
+          hp: SLIME_MAX_HP,
+          maxHp: SLIME_MAX_HP,
+          attackTimer: 0,
+          meleeRange: SLIME_MELEE_RANGE,
+          damage: SLIME_DAMAGE,
         });
       }
     }
@@ -240,6 +278,25 @@ async function main() {
     if (!isWall(nx - r, entity.y) && !isWall(nx + r, entity.y)) entity.x = nx;
     // Vertical sweep
     if (!isWall(entity.x, ny - r) && !isWall(entity.x, ny + r)) entity.y = ny;
+  }
+
+  // Math helpers
+  function distanceSquared(ax, ay, bx, by) {
+    const dx = ax - bx; const dy = ay - by; return dx * dx + dy * dy;
+  }
+
+  // Damage helpers
+  function damageMonster(monster, amount) {
+    if (!monster || monster.hp <= 0) return;
+    monster.hp = Math.max(0, monster.hp - amount);
+    monster.hitFlash = 0.12; // seconds
+    if (monster.hp === 0) monster.dead = true;
+  }
+  function damagePlayer(amount) {
+    if (isGameOver) return;
+    player.hp = Math.max(0, player.hp - amount);
+    player.hitFlash = 0.12;
+    if (player.hp === 0) isGameOver = true;
   }
 
   // Grid helpers for pathfinding
@@ -312,16 +369,50 @@ async function main() {
     const { dx, dy } = getMovementVectorFromKeys();
     moveWithCollision(player, dx * player.speed, dy * player.speed, dt);
     if (dx !== 0) player.facing = dx < 0 ? -1 : 1;
+    if (player.attackTimer > 0) player.attackTimer -= dt;
+    if (player.attackAnim > 0) player.attackAnim -= dt;
+    if (player.healFlash > 0) player.healFlash -= dt;
     player.frameTime += dt;
     if (player.frameTime > 0.15) {
       player.frame = (player.frame + 1) % 4; // 4 frames for knight
       player.frameTime = 0;
+    }
+
+    // Player attack input (Space)
+    const attackPressed = keys.has(' ') || keys.has('Space');
+    if (attackPressed && player.attackTimer <= 0 && !isGameOver) {
+      const rangeSq = PLAYER_ATTACK_RANGE * PLAYER_ATTACK_RANGE;
+      for (const m of monsters) {
+        if (m.dead) continue;
+        if (distanceSquared(player.x, player.y, m.x, m.y) <= rangeSq) {
+          damageMonster(m, PLAYER_ATTACK_DAMAGE);
+        }
+      }
+      player.attackTimer = PLAYER_ATTACK_COOLDOWN_SEC;
+      player.attackAnim = PLAYER_ATTACK_ANIM_SEC;
+    }
+
+    // Heal when stepping on a mushroom decal (once per tile)
+    const { tx, ty } = toTile(player.x, player.y);
+    if (tx >= 0 && ty >= 0 && tx < mapWidth && ty < mapHeight) {
+      const f = chooseFloorIndex(tx, ty);
+      if (f.decal != null && MUSHROOM_DECAL_INDICES.includes(f.decal)) {
+        const key = `${tx},${ty}`;
+        if (!consumedCollectibleAt.has(key)) {
+          if (player.hp < player.maxHp) {
+            player.hp = Math.min(player.maxHp, player.hp + 1);
+            player.healFlash = 0.25;
+          }
+          consumedCollectibleAt.add(key);
+        }
+      }
     }
   }
 
   function updateMonsters(dt) {
     const nowMs = performance.now();
     for (const m of monsters) {
+      if (m.dead) continue;
       // visual motions
       if (m.type === 'bat') {
         m.bobPhase += dt * 4;
@@ -329,6 +420,8 @@ async function main() {
       } else if (m.type === 'slime') {
         m.wobble += dt * 2;
       }
+      if (m.hitFlash && m.hitFlash > 0) m.hitFlash -= dt;
+      if (m.attackTimer && m.attackTimer > 0) m.attackTimer -= dt;
 
       // path assignment/retargeting
       const needTarget = !m.targetTile || !m.path || m.path.length === 0 || nowMs >= m.retargetAt;
@@ -367,6 +460,31 @@ async function main() {
           moveWithCollision(m, vx, vy, dt);
         }
       }
+
+      // Simple aggro: if close to player, walk directly toward and try melee
+      const aggroRangePx = 96;
+      if (distanceSquared(m.x, m.y, player.x, player.y) <= aggroRangePx * aggroRangePx && !isGameOver) {
+        const dirX = player.x - m.x;
+        const dirY = player.y - m.y;
+        const len = Math.hypot(dirX, dirY) || 1;
+        const vx = (dirX / len) * m.speed;
+        const vy = (dirY / len) * m.speed;
+        moveWithCollision(m, vx, vy, dt);
+
+        // Attack if in range
+        const meleeRange = m.meleeRange || 16;
+        if (distanceSquared(m.x, m.y, player.x, player.y) <= meleeRange * meleeRange) {
+          if (m.attackTimer <= 0) {
+            damagePlayer(m.damage || 1);
+            m.attackTimer = m.type === 'bat' ? BAT_ATTACK_COOLDOWN_SEC : SLIME_ATTACK_COOLDOWN_SEC;
+          }
+        }
+      }
+    }
+
+    // Remove dead monsters
+    for (let i = monsters.length - 1; i >= 0; i--) {
+      if (monsters[i].dead) monsters.splice(i, 1);
     }
   }
 
@@ -380,7 +498,11 @@ async function main() {
         // Draw base floor everywhere to fill gaps
         drawTile(tilesImg, f.base, dxp, dyp);
         if (map[y][x] === TILE_FLOOR && f.decal != null) {
-          drawTile(tilesImg, f.decal, dxp, dyp);
+          const isMushroom = MUSHROOM_DECAL_INDICES.includes(f.decal);
+          const eaten = consumedCollectibleAt.has(`${x},${y}`);
+          if (!isMushroom || (isMushroom && !eaten)) {
+            drawTile(tilesImg, f.decal, dxp, dyp);
+          }
         }
         if (map[y][x] === TILE_WALL) {
           const w = chooseWallIndex(x, y);
@@ -392,10 +514,32 @@ async function main() {
 
   function drawPlayer() {
     const kCols = knightFrames.cols;
-    const kIndex = player.frame; // frames 0..3 in first row
+    const kRows = knightFrames.rows;
+    // Choose frame and row based on attack state
+    let row = 0;
+    let col = player.frame; // 0..3 for walk/idle
+    if (player.attackAnim > 0) {
+      const attackRow = kRows >= 3 ? 2 : (kRows >= 2 ? 1 : 0); // prefer row 2; fallback to 1, else 0
+      row = attackRow;
+      const t = 1 - Math.max(0, Math.min(1, player.attackAnim / PLAYER_ATTACK_ANIM_SEC));
+      const framesInRow = Math.min(PLAYER_ATTACK_FRAMES, kCols); // animate across up to configured frames
+      col = Math.min(framesInRow - 1, Math.floor(t * framesInRow));
+    }
+    const kIndex = row * kCols + (col % kCols);
     const drawW = 36;
     const drawH = Math.round(drawW * (knightFrames.h / knightFrames.w));
     const FLIP_NUDGE_PX = -8; // small corrective nudge to counter visual asymmetry when flipped
+    // Heal flash effect behind player
+    if (player.healFlash && player.healFlash > 0) {
+      const a = Math.min(1, player.healFlash / 0.25);
+      ctx.save();
+      ctx.globalAlpha = a * 0.6;
+      ctx.fillStyle = '#34d399';
+      ctx.beginPath();
+      ctx.arc(Math.round(player.x), Math.round(player.y + 3), 11 + (1 - a) * 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
     drawSpriteAnchored({
       img: knightImg,
       frameWidth: knightFrames.w,
@@ -414,11 +558,14 @@ async function main() {
 
   function drawMonsters(now) {
     for (const m of monsters) {
+      const flashAlpha = m.hitFlash && m.hitFlash > 0 ? Math.min(0.5, m.hitFlash / 0.12) : 0;
       if (m.type === 'bat') {
         const batFrameW = 16;
         const batFrameH = 16;
         const frame = Math.floor((now / 100) % 4);
+        if (flashAlpha > 0) { ctx.save(); ctx.globalAlpha = 1 - flashAlpha; }
         drawSpriteFrame(batImg, batFrameW, batFrameH, frame, m.x - 16, m.y - 16 + (m.drawYOffset || 0), 32, 32);
+        if (flashAlpha > 0) ctx.restore();
       } else {
         const slimeFrameW = 24;
         const slimeFrameH = 24;
@@ -430,12 +577,45 @@ async function main() {
         const scaleY = 1 + 0.12 * s;
         const scaleX = 1 - 0.12 * s;
         const bob = Math.sin((m.wobble || 0) * 2) * 1.5;
-        ctx.save();
+        ctx.save(); if (flashAlpha > 0) ctx.globalAlpha = 1 - flashAlpha;
         ctx.translate(Math.round(m.x), Math.round(m.y + bob));
         ctx.scale(scaleX, scaleY);
         drawSpriteFrame(slimeImg, slimeFrameW, slimeFrameH, index, -16, -16, 32, 32);
         ctx.restore();
       }
+
+      // Health bar
+      const barW = 24, barH = 3;
+      const hx = Math.round(m.x - barW / 2);
+      const hy = Math.round(m.y - 22);
+      ctx.fillStyle = '#320d0d';
+      ctx.fillRect(hx, hy, barW, barH);
+      ctx.fillStyle = '#ef4444';
+      const w = Math.round((m.hp / m.maxHp) * barW);
+      ctx.fillRect(hx, hy, w, barH);
+    }
+  }
+
+  // UI / HUD (inside main so it can access player)
+  function drawHud() {
+    // Player HP bar
+    const pad = 8;
+    const barW = 100, barH = 8;
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(pad - 1, pad - 1, barW + 2, barH + 2);
+    ctx.fillStyle = '#374151';
+    ctx.fillRect(pad, pad, barW, barH);
+    ctx.fillStyle = '#10b981';
+    const hpW = Math.round((player.hp / player.maxHp) * barW);
+    ctx.fillRect(pad, pad, hpW, barH);
+
+    if (isGameOver) {
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      ctx.fillStyle = '#e5e7eb';
+      ctx.font = 'bold 20px ui-sans-serif, system-ui, -apple-system, Segoe UI';
+      ctx.textAlign = 'center';
+      ctx.fillText('You died - press R to restart', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2);
     }
   }
 
@@ -444,6 +624,7 @@ async function main() {
     drawMap();
     drawPlayer();
     drawMonsters(now);
+    drawHud();
   }
 
   let lastTime = performance.now();
@@ -461,4 +642,14 @@ async function main() {
 
 main();
 
+let isGameOver = false;
+
+// Restart on R when dead
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'r' || e.key === 'R') {
+    if (isGameOver) {
+      location.reload();
+    }
+  }
+});
 
