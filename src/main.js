@@ -402,19 +402,7 @@ async function main() {
     return floorTiles[i];
   }
 
-  // Input → normalized movement vector
-  function getMovementVectorFromKeys() {
-    let dx = 0, dy = 0;
-    if (keys.has('ArrowLeft') || keys.has('a')) dx -= 1;
-    if (keys.has('ArrowRight') || keys.has('d')) dx += 1;
-    if (keys.has('ArrowUp') || keys.has('w')) dy -= 1;
-    if (keys.has('ArrowDown') || keys.has('s')) dy += 1;
-    if (dx !== 0 && dy !== 0) {
-      const inv = 1 / Math.sqrt(2);
-      dx *= inv; dy *= inv;
-    }
-    return { dx, dy };
-  }
+  // Input handled via imported getMovementVectorFromKeys from input.js
 
   // Update functions
   function updatePlayer(dt) {
@@ -431,7 +419,7 @@ async function main() {
     }
 
     // Player attack input (Space)
-    const attackPressed = keys.has(' ') || keys.has('Space');
+    const attackPressed = keys.has(' ') || keys.has('space') || keys.has('spacebar');
     if (attackPressed && player.attackTimer <= 0 && !isGameOver) {
       const rangeSq = PLAYER_ATTACK_RANGE * PLAYER_ATTACK_RANGE;
       for (const m of monsters) {
