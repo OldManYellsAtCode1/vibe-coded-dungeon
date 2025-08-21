@@ -1,4 +1,9 @@
 // Basic JS dungeon crawler using 32x32 tiles
+import { drawTile as drawTileWithCtx, drawSpriteFrame as drawSpriteFrameWithCtx, drawSpriteAnchored as drawSpriteAnchoredWithCtx } from './sprites.js';
+import { loadImage, distanceSquared } from './utils.js';
+import { initKeyboard, keys, getMovementVectorFromKeys } from './input.js';
+import { bfsPath } from './pathfinding.js';
+import { ALLOWED_DECALS } from './constants.js';
 
 const TILE_SIZE = 32; // tileset-dungeon is 32px tiles
 const CANVAS_WIDTH = 512; // 16 tiles wide
@@ -28,15 +33,24 @@ const SLIME_ATTACK_COOLDOWN_SEC = 0.9;
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
-// Load images
-function loadImage(src) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = reject;
-    img.src = src;
-  });
-}
+// Editor-shared state (populated by main)
+let mapWidth;
+let mapHeight;
+let map;
+let start;
+let placedDecals;
+let floorTiles;
+let rebuildFloorTiles;
+// Global decal whitelist so editor and loader can validate
+
+// Camera (pixels), shared with editor
+let camX = 0;
+let camY = 0;
+// Editor camera updater (assigned in editor setup)
+let editorCameraUpdater = null;
+
+// Initialize input
+initKeyboard();
 
 // Simple PRNG for deterministic world
 function createRandom(seed) {
@@ -52,98 +66,74 @@ function createRandom(seed) {
 
 // Simple dungeon map with rooms and corridors
 function generateMap(width, height, seed = 12345) {
-  const rand = createRandom(seed);
-  const map = new Array(height).fill(0).map(() => new Array(width).fill(TILE_WALL)); // TILE_WALL vs TILE_FLOOR
+	const rand = createRandom(seed);
+	const map = new Array(height).fill(0).map(() => new Array(width).fill(TILE_WALL));
 
-  const rooms = [];
-  const numRooms = 10;
-  for (let i = 0; i < numRooms; i++) {
-    const rw = 4 + Math.floor(rand() * 5);
-    const rh = 4 + Math.floor(rand() * 5);
-    const rx = 1 + Math.floor(rand() * (width - rw - 2));
-    const ry = 1 + Math.floor(rand() * (height - rh - 2));
-    rooms.push({ x: rx, y: ry, w: rw, h: rh });
-    for (let y = ry; y < ry + rh; y++) {
-      for (let x = rx; x < rx + rw; x++) {
-        map[y][x] = TILE_FLOOR;
-      }
-    }
-  }
+	function canPlace(rx, ry, rw, rh) {
+		for (let y = ry - 1; y <= ry + rh; y++) {
+			for (let x = rx - 1; x <= rx + rw; x++) {
+				if (x <= 0 || y <= 0 || x >= width - 1 || y >= height - 1) return false;
+				if (map[y][x] === TILE_FLOOR) return false;
+			}
+		}
+		return true;
+	}
 
-  // Connect rooms with corridors
-  rooms.sort((a, b) => a.x - b.x);
-  for (let i = 0; i < rooms.length - 1; i++) {
-    const a = rooms[i];
-    const b = rooms[i + 1];
-    const x1 = Math.floor(a.x + a.w / 2);
-    const y1 = Math.floor(a.y + a.h / 2);
-    const x2 = Math.floor(b.x + b.w / 2);
-    const y2 = Math.floor(b.y + b.h / 2);
+	const rooms = [];
+	const maxRooms = Math.min(12, Math.floor((width * height) / 40));
+	let attempts = maxRooms * 20;
+	while (rooms.length < maxRooms && attempts-- > 0) {
+		const rw = 4 + Math.floor(rand() * 5); // 4..8
+		const rh = 4 + Math.floor(rand() * 5);
+		const rx = 1 + Math.floor(rand() * (width - rw - 2));
+		const ry = 1 + Math.floor(rand() * (height - rh - 2));
+		if (!canPlace(rx, ry, rw, rh)) continue;
+		rooms.push({ x: rx, y: ry, w: rw, h: rh });
+		for (let y = ry; y < ry + rh; y++) {
+			for (let x = rx; x < rx + rw; x++) {
+				map[y][x] = TILE_FLOOR;
+			}
+		}
+	}
 
-    // carve horizontal
-    for (let x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) map[y1][x] = 0;
-    // carve vertical
-    for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) map[y][x2] = 0;
-  }
+	// Connect rooms with L-shaped corridors, randomize H/V order to vary
+	rooms.sort((a, b) => a.x - b.x);
+	for (let i = 1; i < rooms.length; i++) {
+		const a = rooms[i - 1];
+		const b = rooms[i];
+		const x1 = Math.floor(a.x + a.w / 2);
+		const y1 = Math.floor(a.y + a.h / 2);
+		const x2 = Math.floor(b.x + b.w / 2);
+		const y2 = Math.floor(b.y + b.h / 2);
+		const firstHorizontal = rand() < 0.5;
+		if (firstHorizontal) {
+			for (let x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) map[y1][x] = TILE_FLOOR;
+			for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) map[y][x2] = TILE_FLOOR;
+		} else {
+			for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) map[y][x1] = TILE_FLOOR;
+			for (let x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) map[y2][x] = TILE_FLOOR;
+		}
+	}
 
-  // Pick a start floor tile
-  let start = { x: 2, y: 2 };
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (map[y][x] === TILE_FLOOR) { start = { x, y }; y = height; break; }
-    }
-  }
-  return { map, start };
+	// Pick a start floor tile
+	let start = { x: 2, y: 2 };
+	outer: for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			if (map[y][x] === TILE_FLOOR) { start = { x, y }; break outer; }
+		}
+	}
+	return { map, start };
 }
 
-// Keyboard input
-const keys = new Set();
-window.addEventListener('keydown', (e) => keys.add(e.key));
-window.addEventListener('keyup', (e) => keys.delete(e.key));
 
 // Sprite helpers
-function drawTile(img, tileIndex, dx, dy) {
-  const tilesPerRow = img.width / TILE_SIZE;
-  const sx = (tileIndex % tilesPerRow) * TILE_SIZE;
-  const sy = Math.floor(tileIndex / tilesPerRow) * TILE_SIZE;
-  ctx.drawImage(img, sx, sy, TILE_SIZE, TILE_SIZE, dx, dy, TILE_SIZE, TILE_SIZE);
-}
-// Draw a frame from a spritesheet with known frame size
-function drawSpriteFrame(img, frameWidth, frameHeight, frameIndex, dx, dy, dw = frameWidth, dh = frameHeight) {
-  const cols = Math.floor(img.width / frameWidth);
-  const sx = (frameIndex % cols) * frameWidth;
-  const sy = Math.floor(frameIndex / cols) * frameHeight;
-  ctx.drawImage(img, sx, sy, frameWidth, frameHeight, Math.round(dx), Math.round(dy), Math.round(dw), Math.round(dh));
-}
-// Draw frame anchored at a given point with optional horizontal flip
-function drawSpriteAnchored(options) {
-  const {
-    img,
-    frameWidth,
-    frameHeight,
-    frameIndex,
-    worldX,
-    worldY,
-    destWidth,
-    destHeight,
-    anchorX = frameWidth / 2,
-    anchorY = frameHeight / 2,
-    flipX = false,
-    nudgeX = 0,
-  } = options;
-  const cols = Math.floor(img.width / frameWidth);
-  const sx = (frameIndex % cols) * frameWidth;
-  const sy = Math.floor(frameIndex / cols) * frameHeight;
-  const scaleX = destWidth / frameWidth;
-  const scaleY = destHeight / frameHeight;
-  ctx.save();
-  ctx.translate(Math.round(worldX + nudgeX), Math.round(worldY));
-  ctx.scale(flipX ? -scaleX : scaleX, scaleY);
-  ctx.drawImage(img, sx, sy, frameWidth, frameHeight, -anchorX, -anchorY, frameWidth, frameHeight);
-  ctx.restore();
-}
 
 async function main() {
+  const params = new URLSearchParams(location.search);
+  const isEditor = params.get('editor') === 'true';
+  console.log('isEditor', isEditor);
+
+  const levelUrl = params.get('level');
   const [tilesImg, knightImg, batImg, slimeImg] = await Promise.all([
     loadImage('assets/tileset-dungeon.png'),
     loadImage('assets/knight-sheet.png'),
@@ -159,15 +149,56 @@ async function main() {
     rows: Math.floor(knightImg.height / 22),
   };
 
-  const mapWidth = Math.floor(CANVAS_WIDTH / TILE_SIZE);
-  const mapHeight = Math.floor(CANVAS_HEIGHT / TILE_SIZE);
+  // World size (in tiles)
+  mapWidth = 40;
+  mapHeight = 60;
 
-  const { map, start } = generateMap(mapWidth, mapHeight, Math.floor(Math.random() * 1e9));
+  // Camera (pixels). Shared module-level camX/camY are used
+  function updateCamera() {
+    if (isEditor) { return; }
+    const worldW = mapWidth * TILE_SIZE;
+    const worldH = mapHeight * TILE_SIZE;
+    const targetX = player.x - CANVAS_WIDTH / 2;
+    const targetY = player.y - CANVAS_HEIGHT / 2;
+    camX = Math.max(0, Math.min(worldW - CANVAS_WIDTH, targetX));
+    camY = Math.max(0, Math.min(worldH - CANVAS_HEIGHT, targetY));
+  }
+
+  ({ map, start } = generateMap(mapWidth, mapHeight, Math.floor(Math.random() * 1e9)));
+  // Explicit decals placed by editor/level (key `${x},${y}` -> decal index)
+  placedDecals = new Map();
   // Precompute list of floor tiles for quick random targets
-  const floorTiles = [];
-  for (let ty = 0; ty < mapHeight; ty++) {
-    for (let tx = 0; tx < mapWidth; tx++) {
-      if (map[ty][tx] === TILE_FLOOR) floorTiles.push({ tx, ty });
+  floorTiles = [];
+  rebuildFloorTiles = function rebuildFloorTilesImpl() {
+    floorTiles = [];
+    for (let ty = 0; ty < mapHeight; ty++) {
+      for (let tx = 0; tx < mapWidth; tx++) {
+        if (map[ty][tx] === TILE_FLOOR) floorTiles.push({ tx, ty });
+      }
+    }
+  };
+  rebuildFloorTiles();
+
+  // If a level is provided via URL, try loading it
+  if (levelUrl) {
+    try {
+      const res = await fetch(levelUrl);
+      const data = await res.json();
+      if (Array.isArray(data.map) && data.map.length === mapHeight && data.map[0].length === mapWidth) {
+        map.splice(0, map.length, ...data.map.map((row) => row.slice()));
+        rebuildFloorTiles();
+      }
+      if (data.start && Number.isFinite(data.start.x) && Number.isFinite(data.start.y)) {
+        start = { x: Math.max(0, Math.min(mapWidth - 1, data.start.x|0)), y: Math.max(0, Math.min(mapHeight - 1, data.start.y|0)) };
+      }
+      if (data.decals) {
+        placedDecals.clear();
+        for (const k in data.decals) {
+          if (Object.prototype.hasOwnProperty.call(data.decals, k)) placedDecals.set(k, data.decals[k]);
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to load level', e);
     }
   }
 
@@ -177,7 +208,7 @@ async function main() {
 
   // Tile variant helpers (indices chosen for this tileset; adjust if needed)
   const FLOOR_VARIANTS = [81];
-  const FLOOR_DECALS = [6, 7, 22, 23, 37, 38, 39];
+  const FLOOR_DECALS = ALLOWED_DECALS;
   const WALL_TOP_VARIANTS = [1, 3, 72, 88];
   const WALL_BODY_VARIANTS = [33, 29, 73, 74];
   // Treat only this decal as a mushroom (healing collectible)
@@ -196,6 +227,12 @@ async function main() {
     const base = FLOOR_VARIANTS[h % FLOOR_VARIANTS.length];
     const decal = (h >>> 8) % 5 === 0 ? FLOOR_DECALS[(h >>> 16) % FLOOR_DECALS.length] : null;
     return { base, decal };
+  }
+  function getDecalAt(x, y) {
+    const key = `${x},${y}`;
+    if (placedDecals.has(key)) return placedDecals.get(key);
+    const f = chooseFloorIndex(x, y);
+    return f.decal;
   }
 
   function chooseWallIndex(x, y) {
@@ -221,46 +258,58 @@ async function main() {
   };
 
   const monsters = [];
-  // place a few bats and slimes on floor tiles
-  for (let y = 0; y < mapHeight; y++) {
-    for (let x = 0; x < mapWidth; x++) {
-      if (map[y][x] !== TILE_FLOOR) continue;
-      if (Math.random() < 0.02) {
-        monsters.push({
-          type: 'bat',
-          x: x * TILE_SIZE + 16,
-          y: y * TILE_SIZE + 16,
-          radius: 8,
-          speed: 70,
-          bobPhase: Math.random() * Math.PI * 2,
-          drawYOffset: 0,
-          path: [],
-          targetTile: null,
-          retargetAt: 0,
-          hp: BAT_MAX_HP,
-          maxHp: BAT_MAX_HP,
-          attackTimer: 0,
-          meleeRange: BAT_MELEE_RANGE,
-          damage: BAT_DAMAGE,
-        });
-      } else if (Math.random() < 0.015) {
-        monsters.push({
-          type: 'slime',
-          x: x * TILE_SIZE + 16,
-          y: y * TILE_SIZE + 16,
-          radius: 10,
-          speed: 50,
-          wobble: Math.random() * Math.PI * 2,
-          path: [],
-          targetTile: null,
-          retargetAt: 0,
-          hp: SLIME_MAX_HP,
-          maxHp: SLIME_MAX_HP,
-          attackTimer: 0,
-          meleeRange: SLIME_MELEE_RANGE,
-          damage: SLIME_DAMAGE,
-        });
+  function spawnMonsters() {
+    monsters.length = 0;
+    for (let y = 0; y < mapHeight; y++) {
+      for (let x = 0; x < mapWidth; x++) {
+        if (map[y][x] !== TILE_FLOOR) continue;
+        if (Math.random() < 0.02) {
+          monsters.push({
+            type: 'bat',
+            x: x * TILE_SIZE + 16,
+            y: y * TILE_SIZE + 16,
+            radius: 8,
+            speed: 70,
+            bobPhase: Math.random() * Math.PI * 2,
+            drawYOffset: 0,
+            path: [],
+            targetTile: null,
+            retargetAt: 0,
+            hp: BAT_MAX_HP,
+            maxHp: BAT_MAX_HP,
+            attackTimer: 0,
+            meleeRange: BAT_MELEE_RANGE,
+            damage: BAT_DAMAGE,
+          });
+        } else if (Math.random() < 0.015) {
+          monsters.push({
+            type: 'slime',
+            x: x * TILE_SIZE + 16,
+            y: y * TILE_SIZE + 16,
+            radius: 10,
+            speed: 50,
+            wobble: Math.random() * Math.PI * 2,
+            path: [],
+            targetTile: null,
+            retargetAt: 0,
+            hp: SLIME_MAX_HP,
+            maxHp: SLIME_MAX_HP,
+            attackTimer: 0,
+            meleeRange: SLIME_MELEE_RANGE,
+            damage: SLIME_DAMAGE,
+          });
+        }
       }
+    }
+  }
+  if (!isEditor) spawnMonsters();
+  // Editor preview toggle
+  if (isEditor) {
+    const preview = document.getElementById('preview-monsters');
+    if (preview) {
+      preview.addEventListener('change', () => {
+        if (preview.checked) spawnMonsters(); else monsters.length = 0;
+      });
     }
   }
 
@@ -398,8 +447,8 @@ async function main() {
     // Heal when stepping on a mushroom decal (once per tile)
     const { tx, ty } = toTile(player.x, player.y);
     if (tx >= 0 && ty >= 0 && tx < mapWidth && ty < mapHeight) {
-      const f = chooseFloorIndex(tx, ty);
-      if (f.decal != null && MUSHROOM_DECAL_INDICES.includes(f.decal)) {
+      const decalHere = getDecalAt(tx, ty);
+      if (decalHere != null && MUSHROOM_DECAL_INDICES.includes(decalHere)) {
         const key = `${tx},${ty}`;
         if (!consumedCollectibleAt.has(key)) {
           if (player.hp < player.maxHp) {
@@ -410,7 +459,7 @@ async function main() {
         }
       }
       // Gain score when stepping on a crystal decal (once per tile)
-      if (f.decal != null && CRYSTAL_DECAL_INDICES.includes(f.decal)) {
+      if (decalHere != null && CRYSTAL_DECAL_INDICES.includes(decalHere)) {
         const key = `${tx},${ty}`;
         if (!consumedCollectibleAt.has(key)) {
           score += 10;
@@ -501,26 +550,31 @@ async function main() {
 
   // Render helpers
   function drawMap() {
-    for (let y = 0; y < mapHeight; y++) {
-      for (let x = 0; x < mapWidth; x++) {
-        const dxp = x * TILE_SIZE;
-        const dyp = y * TILE_SIZE;
+    const startX = Math.max(0, Math.floor(camX / TILE_SIZE));
+    const endX = Math.min(mapWidth - 1, Math.floor((camX + CANVAS_WIDTH) / TILE_SIZE) + 1);
+    const startY = Math.max(0, Math.floor(camY / TILE_SIZE));
+    const endY = Math.min(mapHeight - 1, Math.floor((camY + CANVAS_HEIGHT) / TILE_SIZE) + 1);
+    for (let y = startY; y <= endY; y++) {
+      for (let x = startX; x <= endX; x++) {
+        const dxp = x * TILE_SIZE - camX;
+        const dyp = y * TILE_SIZE - camY;
         const f = chooseFloorIndex(x, y);
         // Draw base floor everywhere to fill gaps
-        drawTile(tilesImg, f.base, dxp, dyp);
-        if (map[y][x] === TILE_FLOOR && f.decal != null) {
-          const key = `${x},${y}`;
-          const isMushroom = MUSHROOM_DECAL_INDICES.includes(f.decal);
-          const isCrystal = CRYSTAL_DECAL_INDICES.includes(f.decal);
-          const isConsumable = isMushroom || isCrystal;
-          const eaten = consumedCollectibleAt.has(key);
-          if (!isConsumable || (isConsumable && !eaten)) {
-            drawTile(tilesImg, f.decal, dxp, dyp);
+        drawTileWithCtx(ctx, tilesImg, f.base, dxp, dyp);
+        if (map[y][x] === TILE_FLOOR) {
+          const decal = placedDecals.has(`${x},${y}`) ? placedDecals.get(`${x},${y}`) : f.decal;
+          if (decal != null) {
+            const key = `${x},${y}`;
+            const isConsumable = MUSHROOM_DECAL_INDICES.includes(decal) || CRYSTAL_DECAL_INDICES.includes(decal);
+            const eaten = consumedCollectibleAt.has(key);
+            if (!isConsumable || (isConsumable && !eaten)) {
+              drawTileWithCtx(ctx, tilesImg, decal, dxp, dyp);
+            }
           }
         }
         if (map[y][x] === TILE_WALL) {
           const w = chooseWallIndex(x, y);
-          drawTile(tilesImg, w, dxp, dyp);
+          drawTileWithCtx(ctx, tilesImg, w, dxp, dyp);
         }
       }
     }
@@ -550,17 +604,17 @@ async function main() {
       ctx.globalAlpha = a * 0.6;
       ctx.fillStyle = '#34d399';
       ctx.beginPath();
-      ctx.arc(Math.round(player.x), Math.round(player.y + 3), 11 + (1 - a) * 7, 0, Math.PI * 2);
+      ctx.arc(Math.round(player.x - camX), Math.round(player.y - camY + 3), 11 + (1 - a) * 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
-    drawSpriteAnchored({
+    drawSpriteAnchoredWithCtx(ctx, {
       img: knightImg,
       frameWidth: knightFrames.w,
       frameHeight: knightFrames.h,
       frameIndex: kIndex,
-      worldX: player.x,
-      worldY: player.y,
+      worldX: player.x - camX,
+      worldY: player.y - camY,
       destWidth: drawW,
       destHeight: drawH,
       anchorX: knightFrames.w / 2,
@@ -578,7 +632,7 @@ async function main() {
         const batFrameH = 16;
         const frame = Math.floor((now / 100) % 4);
         if (flashAlpha > 0) { ctx.save(); ctx.globalAlpha = 1 - flashAlpha; }
-        drawSpriteFrame(batImg, batFrameW, batFrameH, frame, m.x - 16, m.y - 16 + (m.drawYOffset || 0), 32, 32);
+        drawSpriteFrameWithCtx(ctx, batImg, batFrameW, batFrameH, frame, m.x - camX - 16, m.y - camY - 16 + (m.drawYOffset || 0), 32, 32);
         if (flashAlpha > 0) ctx.restore();
       } else {
         const slimeFrameW = 24;
@@ -592,16 +646,16 @@ async function main() {
         const scaleX = 1 - 0.12 * s;
         const bob = Math.sin((m.wobble || 0) * 2) * 1.5;
         ctx.save(); if (flashAlpha > 0) ctx.globalAlpha = 1 - flashAlpha;
-        ctx.translate(Math.round(m.x), Math.round(m.y + bob));
+        ctx.translate(Math.round(m.x - camX), Math.round(m.y - camY + bob));
         ctx.scale(scaleX, scaleY);
-        drawSpriteFrame(slimeImg, slimeFrameW, slimeFrameH, index, -16, -16, 32, 32);
+        drawSpriteFrameWithCtx(ctx, slimeImg, slimeFrameW, slimeFrameH, index, -16, -16, 32, 32);
         ctx.restore();
       }
 
       // Health bar
       const barW = 24, barH = 3;
-      const hx = Math.round(m.x - barW / 2);
-      const hy = Math.round(m.y - 22);
+      const hx = Math.round(m.x - camX - barW / 2);
+      const hy = Math.round(m.y - camY - 22);
       ctx.fillStyle = '#320d0d';
       ctx.fillRect(hx, hy, barW, barH);
       ctx.fillStyle = '#ef4444';
@@ -641,10 +695,12 @@ async function main() {
 
   function render(now) {
     ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    updateCamera();
     drawMap();
     drawPlayer();
     drawMonsters(now);
     drawHud();
+    if (isEditor) drawEditorOverlay();
   }
 
   let lastTime = performance.now();
@@ -653,6 +709,10 @@ async function main() {
     lastTime = now;
     updatePlayer(dt);
     updateMonsters(dt);
+    // Allow editor panning when in editor
+    const params = new URLSearchParams(location.search);
+    const isEditor = params.get('editor') === 'true';
+    if (isEditor && typeof editorCameraUpdater === 'function') editorCameraUpdater(dt);
     render(now);
     requestAnimationFrame(loop);
   }
@@ -672,4 +732,154 @@ window.addEventListener('keydown', (e) => {
     }
   }
 });
+
+// Wire up editor UI and events after main has set up global helpers
+(function setupEditor() {
+  const params = new URLSearchParams(location.search);
+  const isEditor = params.get('editor') === 'true';
+  if (!isEditor) return;
+
+  const ui = (function() {
+    const bar = document.getElementById('editor-toolbar');
+    if (!bar) return null;
+    bar.style.display = 'grid';
+    return {
+      bar,
+      modeSel: document.getElementById('brush-mode'),
+      decalControls: document.getElementById('decal-controls'),
+      decalInput: document.getElementById('decal-index'),
+      btnMush: document.getElementById('btn-mushroom'),
+      btnCrystal: document.getElementById('btn-crystal'),
+      btnSave: document.getElementById('btn-save'),
+      fileLoad: document.getElementById('file-load'),
+    };
+  })();
+  if (!ui) return;
+
+  // Local closures accessing variables defined in main via module scope
+  const canvasEl = document.getElementById('game');
+  let painting = false;
+  let erase = false;
+
+  function getTileFromMouse(ev) {
+    const rect = canvasEl.getBoundingClientRect();
+    const x = Math.floor((ev.clientX - rect.left + camX) / TILE_SIZE);
+    const y = Math.floor((ev.clientY - rect.top + camY) / TILE_SIZE);
+    return { x, y };
+  }
+
+  function applyBrush(x, y) {
+    if (x < 0 || y < 0 || x >= mapWidth || y >= mapHeight) return;
+    const mode = ui.modeSel.value;
+    if (mode === 'floor') {
+      map[y][x] = erase ? TILE_WALL : TILE_FLOOR;
+      rebuildFloorTiles();
+    } else if (mode === 'wall') {
+      map[y][x] = erase ? TILE_FLOOR : TILE_WALL;
+      rebuildFloorTiles();
+    } else if (mode === 'decal') {
+      const key = `${x},${y}`;
+      if (erase) {
+        placedDecals.delete(key);
+      } else {
+        const idx = parseInt(ui.decalInput.value, 10);
+        if (Number.isFinite(idx) && ALLOWED_DECALS.includes(idx)) placedDecals.set(key, idx);
+      }
+    } else if (mode === 'start') {
+      start = { x, y };
+    }
+  }
+
+  canvasEl.addEventListener('mousedown', (e) => {
+    painting = true;
+    erase = e.button === 2;
+    applyBrush(...Object.values(getTileFromMouse(e)));
+  });
+  canvasEl.addEventListener('mousemove', (e) => {
+    if (!painting) return;
+    applyBrush(...Object.values(getTileFromMouse(e)));
+  });
+  window.addEventListener('mouseup', () => painting = false);
+  // Prevent panning while typing in decal index field
+  ui.decalInput.addEventListener('focus', () => {
+    keys.clear();
+  });
+  canvasEl.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  ui.modeSel.addEventListener('change', () => {
+    ui.decalControls.style.display = ui.modeSel.value === 'decal' ? 'inline-flex' : 'none';
+  });
+  ui.decalControls.style.display = ui.modeSel.value === 'decal' ? 'inline-flex' : 'none';
+  ui.btnMush?.addEventListener('click', () => { ui.decalInput.value = '23'; });
+  ui.btnCrystal?.addEventListener('click', () => { ui.decalInput.value = '37'; });
+
+  // Editor panning with WASD/Arrows
+  const panSpeed = 400; // px/sec
+  function updateEditorCamera(dt) {
+    let pdx = 0, pdy = 0;
+    if (keys.has('arrowleft') || keys.has('a')) pdx -= 1;
+    if (keys.has('arrowright') || keys.has('d')) pdx += 1;
+    if (keys.has('arrowup') || keys.has('w')) pdy -= 1;
+    if (keys.has('arrowdown') || keys.has('s')) pdy += 1;
+    if (pdx !== 0 && pdy !== 0) { const inv = 1 / Math.sqrt(2); pdx *= inv; pdy *= inv; }
+    camX = Math.max(0, Math.min(mapWidth * TILE_SIZE - CANVAS_WIDTH, camX + pdx * panSpeed * dt));
+    camY = Math.max(0, Math.min(mapHeight * TILE_SIZE - CANVAS_HEIGHT, camY + pdy * panSpeed * dt));
+  }
+  editorCameraUpdater = updateEditorCamera;
+
+  ui.btnSave.addEventListener('click', () => {
+    const level = {
+      map,
+      start,
+      decals: Object.fromEntries(placedDecals.entries()),
+    };
+    const blob = new Blob([JSON.stringify(level)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'level.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  ui.fileLoad.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const text = await f.text();
+    try {
+      const data = JSON.parse(text);
+      if (Array.isArray(data.map)) {
+        map.splice(0, map.length, ...data.map.map((row) => row.slice()));
+        rebuildFloorTiles();
+      }
+      if (data.start && Number.isFinite(data.start.x) && Number.isFinite(data.start.y)) {
+        start = { x: data.start.x|0, y: data.start.y|0 };
+      }
+      placedDecals.clear();
+      if (data.decals) {
+        for (const k in data.decals) if (Object.prototype.hasOwnProperty.call(data.decals, k)) {
+          const v = data.decals[k];
+          if (ALLOWED_DECALS.includes(v)) placedDecals.set(k, v);
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to parse level JSON', err);
+    }
+  });
+})();
+
+// Editor mode implementation
+function drawEditorOverlay() {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  const offsetY = -(camY % TILE_SIZE);
+  for (let y = offsetY; y <= CANVAS_HEIGHT; y += TILE_SIZE) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CANVAS_WIDTH, y); ctx.stroke();
+  }
+  const offsetX = -(camX % TILE_SIZE);
+  for (let x = offsetX; x <= CANVAS_WIDTH; x += TILE_SIZE) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, CANVAS_HEIGHT); ctx.stroke();
+  }
+  ctx.restore();
+}
 

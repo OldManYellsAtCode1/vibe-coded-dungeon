@@ -8,6 +8,33 @@
   </head>
   <body>
     <div class="frame">
+      <div id="editor-toolbar" class="toolbar" style="display:none">
+        <div class="row">
+          <label>Mode
+            <select id="brush-mode">
+              <option value="floor">Floor</option>
+              <option value="wall">Wall</option>
+              <option value="decal">Decal</option>
+              <option value="start">Player Start</option>
+            </select>
+          </label>
+          <label id="decal-controls" style="display:none">Decal index
+            <input id="decal-index" type="number" value="23" min="0" max="255" />
+            <button id="btn-mushroom" type="button" title="Mushroom (23)">🍄 23</button>
+            <button id="btn-crystal" type="button" title="Crystal (37)">💎 37</button>
+          </label>
+          <button id="btn-save" type="button">Save JSON</button>
+          <label class="load">
+            Load JSON
+            <input id="file-load" type="file" accept="application/json" />
+          </label>
+          <label>
+            Preview monsters
+            <input id="preview-monsters" type="checkbox" />
+          </label>
+        </div>
+        <div class="row small">Tip: Left-click paint, right-click erase. Use ?level=path.json to auto-load.</div>
+      </div>
       <canvas id="game" width="512" height="384"></canvas>
     </div>
     <script type="module" src="src/main.js"></script>

@@ -24,4 +24,22 @@ canvas#game {
   display: block;
 }
 
+.toolbar {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: #e5e7eb;
+}
+.toolbar .row { display: flex; gap: 12px; align-items: center; }
+.toolbar .row.small { font-size: 12px; opacity: 0.8; }
+.toolbar label { display: inline-flex; gap: 6px; align-items: center; }
+.toolbar select, .toolbar input[type="number"], .toolbar button {
+  background: #0f172a;
+  color: #e5e7eb;
+  border: 1px solid #1f2937;
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.toolbar .load input[type="file"] { display: inline-block; }
+
 
